@@ -1,0 +1,32 @@
+fastapi==0.128.8
+uvicorn[standard]==0.39.0
+
+# 数据库
+SQLAlchemy==2.0.48
+PyMySQL==1.1.2
+alembic==1.16.5
+
+# 配置
+pydantic==2.12.5
+pydantic-settings==2.11.0
+python-dotenv==1.2.1
+
+# 认证
+python-jose==3.5.0
+passlib[bcrypt]==1.7.4
+cryptography==46.0.5
+bcrypt==3.2.2
+
+# 文件上传
+python-multipart==0.0.20
+
+# Redis
+redis==7.0.1
+
+# 对象存储
+minio==7.2.20
+
+# 测试
+pytest
+httpx
+pytest-asyncio

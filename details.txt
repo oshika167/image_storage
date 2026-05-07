@@ -1,0 +1,143 @@
+# 关于docker的命令
+
+| 功能       | 命令                                                                         | 说明                 |
+| -------- | -------------------------------------------------------------------------- | ------------------ |
+| 启动服务（后台） | `docker-compose -f docker/docker-compose.yml --env-file config/.env up -d` | 后台启动所有服务           |
+| 启动服务（前台） | `docker-compose -f docker/docker-compose.yml --env-file config/.env up`    | 前台启动并显示日志          |
+| 停止服务     | `docker-compose -f docker/docker-compose.yml down`                         | 停止并删除容器，但保留镜像和卷    |
+| 重启服务     | `docker-compose -f docker/docker-compose.yml restart`                      | 重启所有服务             |
+| 查看服务状态   | `docker-compose -f docker/docker-compose.yml ps`                           | 显示服务运行状态           |
+| 查看服务日志   | `docker-compose -f docker/docker-compose.yml logs -f`                      | 实时查看日志             |
+| 构建镜像     | `docker-compose -f docker/docker-compose.yml build`                        | 根据 Dockerfile 构建镜像 |
+| 清理容器和卷   | `docker-compose -f docker/docker-compose.yml down -v`                      | 停止服务并删除数据卷         |
+| 执行命令     | `docker-compose -f docker/docker-compose.yml exec <服务名> bash`              | 进入指定服务容器           |
+进入redis容器，docker exec -it redis redis-cli
+
+problem1
+# 关于传输文件的流，流式上传的核心就是：避免把整个文件读进内存
+# upload
+file: UploadFile = File(...)    # 调用时上传文件流
+upload_image(db, file, user_id) # 在minio_service里调用也是流
+
+file_hash = calculate_hash(file) # 计算哈希和重置也使用流
+file.seek(0)
+
+problem2
+# 描述
+AttributeError: 'SpooledTemporaryFile' object has no attribute 'file'
+ValueError: read() must return 'bytes' object
+RuntimeWarning: coroutine 'UploadFile.read' was never awaited
+
+# 定义
+file: UploadFile    # fastapi传入的文件流，有filename，有content_type，read()
+file.file真正的文件流，类型是SpooledTemporaryFile，file.file.read()是同步的
+
+problem3
+# 关于线程池和异步函数选择
+以删除接口为例，如果只有同步库，使用线程池操作占用内存大；如果有异步库，改delete_file为异步函数
+minio的sdk（封装好的功能只有同步，因此选择使用线程池）
+@router.post("/delete")
+async def delete_image(filename: str):
+    # 调用封装好的函数删除
+    result = await delete_file(filename)
+
+    if not result:
+        raise HTTPException(404, "文件未找到")
+
+    return {"message": "文件删除成功"}
+def delete_file(filename):
+    client.remove_object(BUCKET_NAME, filename)
+
+
+problem4
+# 新增
+用户信息从请求中获得，不用重复查询用户数据库
+
+风险：
+用户被删除，使用旧的token仍然能够请求并被系统认为合法
+权限变更无法立刻生效
+无法强制下线，JWT无状态
+服务器无法“撤销”token
+除非你做黑名单（又要查数据库/Redis了）
+
+# 改进
+去 Redis 查用户状态（很快），保存当前有效 token（user_token），黑名单 token（blacklist）
+必要时才查数据库
+
+# jwt和redis测试
+我们要验证 4 件事：
+登录 → Redis 写入 token
+正常访问 → 成功
+强制下线 → token 失效
+黑名单 → token 被拒绝
+验证完成
+
+problem5
+# 关于右上角的authorize登录，它本身并不调用/login接口，只是在需要验证的接口处加上token
+因此在/login处写的操作，比如将用户信息写入redis无法通过登录直接实现
+解决方法
+from fastapi.security import OAuth2PasswordBearer
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+
+def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
+
+problem6
+# token无法写入redis
+添加打印后，edis.exceptions.AuthenticationError: AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?
+尝试使用密码去连接无密码的redis，报错
+
+
+problem7
+# 单设备登录
+第一次登录：
+user_id = 1, token = "aaa"
+Redis:
+key: user_token:1  →  value: "aaa"
+
+第二次登录（没登出）：
+user_id = 1, token = "bbb"
+Redis 执行 set：
+key: user_token:1  →  value: "bbb"  （覆盖原来的 "aaa"）
+# 多设备登录
+第一次登录：
+user_id = 1, token = "aaa"
+Redis:
+key: user_tokens:1  → set: {"aaa"}
+
+第二次登录：
+user_id = 1, token = "bbb"
+Redis 执行 sadd：
+key: user_tokens:1  → set: {"aaa", "bbb"}
+
+# 改进
+当前图片为所有用户可公开访问，先做
+图片权限系统（私有 / 公共 / 临时分享）
+# 添加数据库新字段，使用Alembic 做迁移
+
+
+problem8
+列出图片时报422错误，127.0.0.1:49481 - "GET /api/upload/images/list?page=1&page_size=10 HTTP/1.1" 422 Unprocessable Entity
+原因：FastAPI 试图把 "list" 转成 image_id（int），但失败了，说明这个请求被匹配到了 /images/{image_id}
+路由匹配问题
+解决
+接口改为/images或者将/images/list接口放到前面，这样就能先匹配到
+
+
+problem9
+fastapi容器内启动错误问题
+描述，在docker-compose中fastapi启动依赖以下内容
+    depends_on:
+      - mysql
+      - redis
+      - minio
+
+由于fastapi一启动，立即执行lifespan，去连接数据库，但是MySQL 容器启动流程
+容器启动
+初始化数据目录
+创建数据库
+启动监听端口（3306） ← 这一步最慢
+同理，在minio中初始化桶时、在redis连接时也会存在相同问题
+虽然depends_on只是解决容器启动顺序的问题，但是无法保证容器启动完成，或者说并不会等待以下三个容器就绪就直接启动fastapi了
